@@ -1,108 +1,151 @@
-import pandas as pd
 import os
+import pandas as pd
+
+N_LOW, N_HIGH = 40, 80
+P_LOW, P_HIGH = 15, 30
+K_LOW, K_HIGH = 20, 40
+
+CROP_SPECIFIC = {
+    "rice":      {"N": 100, "P": 50,  "K": 50,  "split": "3 splits: basal / tillering / panicle initiation"},
+    "wheat":     {"N": 120, "P": 60,  "K": 40,  "split": "2 splits: basal + CRI stage top-dress"},
+    "maize":     {"N": 150, "P": 60,  "K": 60,  "split": "2 splits: sowing + knee-high stage"},
+    "sugarcane": {"N": 250, "P": 60,  "K": 120, "split": "3 splits: planting / 3 months / 6 months"},
+    "cotton":    {"N": 120, "P": 50,  "K": 50,  "split": "2 splits: sowing + bud initiation"},
+    "soybean":   {"N": 25,  "P": 60,  "K": 40,  "split": "Single basal — soybean fixes its own N"},
+    "potato":    {"N": 180, "P": 90,  "K": 100, "split": "2 splits: planting + tuber initiation"},
+    "tomato":    {"N": 120, "P": 80,  "K": 120, "split": "3 splits: transplant / flowering / fruiting"},
+    "onion":     {"N": 100, "P": 50,  "K": 100, "split": "2 splits: planting + bulb initiation"},
+    "chickpea":  {"N": 20,  "P": 60,  "K": 30,  "split": "Single basal — legume fixes nitrogen"},
+    "groundnut": {"N": 20,  "P": 40,  "K": 40,  "split": "Basal only + gypsum at pegging"},
+    "banana":    {"N": 200, "P": 60,  "K": 300, "split": "Monthly fertigation recommended"},
+    "mango":     {"N": 100, "P": 50,  "K": 100, "split": "Pre-flowering + post-harvest"},
+    "lentil":    {"N": 20,  "P": 40,  "K": 20,  "split": "Single basal dose"},
+    "jute":      {"N": 80,  "P": 40,  "K": 40,  "split": "2 splits: sowing + 30 days"},
+    "coffee":    {"N": 100, "P": 40,  "K": 80,  "split": "3 splits across the season"},
+    "maize":     {"N": 150, "P": 60,  "K": 60,  "split": "2 splits: sowing + knee-high"},
+}
+
+DEFICIENCY_FIXES = {
+    "N": {"fertilizer": "Urea (46-0-0)", "organic": "Well-decomposed FYM or green manure"},
+    "P": {"fertilizer": "DAP (18-46-0) or SSP (0-16-0)", "organic": "Rock phosphate + compost"},
+    "K": {"fertilizer": "MOP (0-0-60) or SOP (0-0-50)", "organic": "Wood ash or banana peel compost"},
+}
+
+def _npk_level(value, low, high):
+    if value < low:
+        return "low"
+    if value < high:
+        return "medium"
+    return "high"
 
 class FertilizerAdvisor:
     def __init__(self):
-        self.fertilizer_data = None
+        self.data = None
         self._load_data()
 
+    def _get_csv_path(self):
+        base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        return os.path.join(base, "data", "fertilizer.csv")
+
     def _load_data(self):
-        """Load fertilizer CSV if available."""
         try:
-            base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            csv_path = os.path.join(base_dir, "data", "fertilizer.csv")
-            self.fertilizer_data = pd.read_csv(csv_path)
-            print(f"[FertilizerAdvisor] Loaded fertilizer data: {len(self.fertilizer_data)} records")
+            df = pd.read_csv(self._get_csv_path())
+            df.columns = df.columns.str.strip().str.lower()
+            for col in ["crop", "nitrogen_level", "phosphorus_level", "potassium_level"]:
+                df[col] = df[col].str.strip().str.lower()
+            self.data = df
+            print(f"[FertilizerAdvisor] Loaded {len(df)} records.")
         except FileNotFoundError:
-            print("[FertilizerAdvisor] fertilizer.csv not found. Using rule-based advisor.")
+            print("[FertilizerAdvisor] fertilizer.csv not found — using rule-based advisor.")
         except Exception as e:
-            print(f"[FertilizerAdvisor] ERROR: {e}")
+            print(f"[FertilizerAdvisor] Load error: {e}")
 
-    def suggest(self, crop, nitrogen, phosphorus, potassium):
-        """Suggest fertilizer based on crop and soil NPK levels."""
+    def suggest(self, crop: str, nitrogen: float, phosphorus: float, potassium: float) -> dict:
         crop = crop.strip().lower() if crop else "general"
+        n_lev = _npk_level(nitrogen, N_LOW, N_HIGH)
+        p_lev = _npk_level(phosphorus, P_LOW, P_HIGH)
+        k_lev = _npk_level(potassium, K_LOW, K_HIGH)
 
-        # Try CSV-based lookup first
-        if self.fertilizer_data is not None:
-            result = self._csv_based_suggest(crop, nitrogen, phosphorus, potassium)
-            if result:
-                return result
+        csv_result = self._csv_lookup(crop, n_lev, p_lev, k_lev)
+        if csv_result:
+            return csv_result
 
-        # Fallback: rule-based
-        return self._rule_based_suggest(crop, nitrogen, phosphorus, potassium)
+        return self._rule_based(crop, nitrogen, phosphorus, potassium, n_lev, p_lev, k_lev)
 
-    def _csv_based_suggest(self, crop, nitrogen, phosphorus, potassium):
-        """Look up fertilizer recommendation from CSV data."""
-        try:
-            df = self.fertilizer_data.copy()
-            df.columns = df.columns.str.lower().str.strip()
-
-            # Filter by crop if column exists
-            if "crop" in df.columns:
-                match = df[df["crop"].str.lower() == crop]
-                if not match.empty:
-                    row = match.iloc[0]
-                    suggestions = []
-
-                    if "fertilizer" in row:
-                        suggestions.append(f"Recommended: {row['fertilizer']}")
-                    if "npk_ratio" in row:
-                        suggestions.append(f"NPK Ratio: {row['npk_ratio']}")
-
-                    return " | ".join(suggestions) if suggestions else None
+    def _csv_lookup(self, crop, n_lev, p_lev, k_lev):
+        if self.data is None:
             return None
+        try:
+            match = self.data[
+                (self.data["crop"] == crop) &
+                (self.data["nitrogen_level"] == n_lev) &
+                (self.data["phosphorus_level"] == p_lev)
+            ]
+            if match.empty:
+                match = self.data[
+                    (self.data["crop"] == crop) &
+                    (self.data["nitrogen_level"] == n_lev)
+                ]
+            if match.empty:
+                match = self.data[self.data["crop"] == crop]
+            if match.empty:
+                return None
+
+            row = match.iloc[0]
+            return {
+                "source": "csv",
+                "fertilizer": str(row.get("fertilizer", "")),
+                "npk_ratio": str(row.get("npk_ratio", "")),
+                "dose_kg_per_acre": str(row.get("dosage_kg_per_acre", "")),
+                "application_time": str(row.get("application_time", "")),
+                "notes": str(row.get("notes", "")),
+                "deficiencies": self._deficiency_list(
+                    _npk_level(float(row.get("dosage_kg_per_acre", 0) or 0), N_LOW, N_HIGH),
+                    n_lev, p_lev, k_lev,
+                ),
+            }
         except Exception as e:
             print(f"[FertilizerAdvisor] CSV lookup error: {e}")
             return None
 
-    def _rule_based_suggest(self, crop, nitrogen, phosphorus, potassium):
-        """Smart rule-based fertilizer recommendation."""
-        suggestions = []
-        dosage_notes = []
+    def _deficiency_list(self, *levels):
+        return [k for k, lev in zip(["N", "P", "K"], levels) if lev == "low"]
 
-        # Nitrogen analysis
-        if nitrogen < 20:
-            suggestions.append("Urea (46-0-0)")
-            dosage_notes.append("Apply 50 kg/acre of Urea for nitrogen boost")
-        elif nitrogen < 40:
-            suggestions.append("Ammonium Sulphate (21-0-0)")
-            dosage_notes.append("Apply 25 kg/acre of Ammonium Sulphate")
+    def _rule_based(self, crop, nitrogen, phosphorus, potassium, n_lev, p_lev, k_lev):
+        fertilizers, notes = [], []
 
-        # Phosphorus analysis
-        if phosphorus < 15:
-            suggestions.append("DAP - Di-Ammonium Phosphate (18-46-0)")
-            dosage_notes.append("Apply 40 kg/acre of DAP at sowing time")
-        elif phosphorus < 30:
-            suggestions.append("Single Super Phosphate (0-16-0)")
-            dosage_notes.append("Apply 30 kg/acre of SSP")
+        if n_lev == "low":
+            fertilizers.append("Urea (46-0-0)")
+            notes.append(f"Nitrogen LOW → Apply 50–60 kg/acre Urea")
+        if p_lev == "low":
+            fertilizers.append("DAP (18-46-0)")
+            notes.append(f"Phosphorus LOW → Apply 40 kg/acre DAP at sowing")
+        if k_lev == "low":
+            fertilizers.append("MOP (0-0-60)")
+            notes.append(f"Potassium LOW → Apply 20 kg/acre MOP")
 
-        # Potassium analysis
-        if potassium < 15:
-            suggestions.append("MOP - Muriate of Potash (0-0-60)")
-            dosage_notes.append("Apply 20 kg/acre of MOP")
-        elif potassium < 30:
-            suggestions.append("SOP - Sulphate of Potash (0-0-50)")
-            dosage_notes.append("Apply 15 kg/acre of SOP")
+        crop_info = CROP_SPECIFIC.get(crop, {})
+        if crop_info:
+            split = crop_info.get("split", "")
+        else:
+            split = "Apply basal dose at sowing, top-dress at vegetative stage"
 
-        # Crop-specific overrides
-        crop_specific = {
-            "rice": "NPK 20:20:20 — apply 3 doses: basal, tillering, panicle initiation",
-            "wheat": "NPK 12:32:16 at sowing + Urea top-dressing at tillering",
-            "maize": "NPK 26:13:13 at sowing + Urea split application",
-            "sugarcane": "NPK 15:15:15 + additional Potash for juice quality",
-            "cotton": "NPK 12:12:12 + Boron micronutrient for boll setting",
-            "tomato": "NPK 19:19:19 at vegetative + 13:0:45 at fruiting stage",
-            "potato": "NPK 12:32:16 at planting + Sulphate of Potash at tuber initiation",
-            "soybean": "NPK 0:20:20 (low N as it fixes nitrogen) + Rhizobium seed treatment",
+        if not fertilizers:
+            fertilizers = ["NPK 20:20:20 (maintenance)"]
+            notes = ["Soil NPK is balanced — apply maintenance dose only"]
+
+        return {
+            "source": "rules",
+            "fertilizer": " + ".join(fertilizers),
+            "npk_ratio": f"N:{n_lev} P:{p_lev} K:{k_lev}",
+            "dose_kg_per_acre": crop_info.get("N", 80) if crop_info else 80,
+            "application_time": split,
+            "notes": " | ".join(notes),
+            "deficiencies": [k for k, l in zip(["N", "P", "K"], [n_lev, p_lev, k_lev]) if l == "low"],
         }
 
-        if crop in crop_specific:
-            return f"🌾 {crop.capitalize()} specific: {crop_specific[crop]}"
+    def get_deficiency_fixes(self, deficiencies: list) -> dict:
+        return {d: DEFICIENCY_FIXES[d] for d in deficiencies if d in DEFICIENCY_FIXES}
 
-        if suggestions:
-            result = "Recommended Fertilizers:\n"
-            result += " + ".join(suggestions) + "\n\n"
-            result += "📋 Dosage Guide:\n" + "\n".join(f"• {d}" for d in dosage_notes)
-            return result
-
-        return "✅ Soil NPK levels are balanced. Apply NPK 20:20:20 as a maintenance dose."
+    def get_crop_npk_requirement(self, crop: str) -> dict:
+        return CROP_SPECIFIC.get(crop.lower(), {"N": 80, "P": 40, "K": 40, "split": "Apply basal at sowing"})

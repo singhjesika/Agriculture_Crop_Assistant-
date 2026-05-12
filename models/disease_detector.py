@@ -1,171 +1,130 @@
 import os
+import io
 import numpy as np
 
+DISEASE_LABELS = [
+    "Apple - Apple Scab", "Apple - Black Rot", "Apple - Cedar Apple Rust", "Apple - Healthy",
+    "Cherry - Powdery Mildew", "Cherry - Healthy",
+    "Corn - Cercospora Leaf Spot", "Corn - Common Rust", "Corn - Northern Leaf Blight", "Corn - Healthy",
+    "Grape - Black Rot", "Grape - Leaf Blight", "Grape - Healthy",
+    "Potato - Early Blight", "Potato - Late Blight", "Potato - Healthy",
+    "Rice - Leaf Blight", "Rice - Brown Spot", "Rice - Healthy",
+    "Tomato - Bacterial Spot", "Tomato - Early Blight", "Tomato - Late Blight",
+    "Tomato - Leaf Mold", "Tomato - Mosaic Virus", "Tomato - Healthy",
+    "Wheat - Leaf Rust", "Wheat - Stripe Rust", "Wheat - Healthy",
+]
+
+TREATMENTS = {
+    "Apple Scab":          {"chemical": "Captan or Mancozeb fungicide", "organic": "Neem oil spray, remove fallen leaves", "severity": "medium"},
+    "Black Rot":           {"chemical": "Myclobutanil or Bordeaux mixture", "organic": "Prune infected parts, copper spray", "severity": "high"},
+    "Cedar Apple Rust":    {"chemical": "Myclobutanil in early spring", "organic": "Remove nearby juniper plants", "severity": "medium"},
+    "Powdery Mildew":      {"chemical": "Sulfur-based fungicide", "organic": "Neem oil or potassium bicarbonate", "severity": "low"},
+    "Cercospora":          {"chemical": "Azoxystrobin fungicide", "organic": "Crop rotation, remove infected debris", "severity": "medium"},
+    "Common Rust":         {"chemical": "Propiconazole fungicide", "organic": "Plant rust-resistant varieties", "severity": "medium"},
+    "Northern Leaf Blight":{"chemical": "Mancozeb or Chlorothalonil", "organic": "Avoid overhead irrigation", "severity": "high"},
+    "Early Blight":        {"chemical": "Chlorothalonil every 7–10 days", "organic": "Remove lower infected leaves, mulch", "severity": "medium"},
+    "Late Blight":         {"chemical": "Metalaxyl + Mancozeb (urgent)", "organic": "Destroy infected plants immediately", "severity": "critical"},
+    "Leaf Blight":         {"chemical": "Tricyclazole for rice", "organic": "Improve field drainage", "severity": "high"},
+    "Brown Spot":          {"chemical": "Propiconazole fungicide", "organic": "Maintain proper nitrogen, avoid waterlogging", "severity": "medium"},
+    "Bacterial Spot":      {"chemical": "Copper-based bactericide", "organic": "Avoid working in wet fields", "severity": "medium"},
+    "Leaf Mold":           {"chemical": "Chlorothalonil", "organic": "Improve ventilation, reduce humidity", "severity": "low"},
+    "Mosaic Virus":        {"chemical": "No cure — control aphid vectors with imidacloprid", "organic": "Remove infected plants, control aphids with neem", "severity": "critical"},
+    "Stripe Rust":         {"chemical": "Tebuconazole fungicide", "organic": "Plant resistant varieties", "severity": "high"},
+    "Leaf Rust":           {"chemical": "Propiconazole or Trifloxystrobin", "organic": "Early sowing to escape peak rust season", "severity": "high"},
+    "Healthy":             {"chemical": "None needed", "organic": "Continue regular scouting", "severity": "none"},
+}
+
 class DiseaseDetector:
-    """
-    Plant disease detector using a CNN model (MobileNetV2).
-    Falls back to color-analysis heuristic if model is unavailable.
-    """
-
-    # PlantVillage-style class labels
-    DISEASE_LABELS = [
-        "Apple - Apple Scab",
-        "Apple - Black Rot",
-        "Apple - Cedar Apple Rust",
-        "Apple - Healthy",
-        "Cherry - Powdery Mildew",
-        "Cherry - Healthy",
-        "Corn - Cercospora Leaf Spot",
-        "Corn - Common Rust",
-        "Corn - Northern Leaf Blight",
-        "Corn - Healthy",
-        "Grape - Black Rot",
-        "Grape - Leaf Blight",
-        "Grape - Healthy",
-        "Potato - Early Blight",
-        "Potato - Late Blight",
-        "Potato - Healthy",
-        "Rice - Leaf Blight",
-        "Rice - Brown Spot",
-        "Rice - Healthy",
-        "Tomato - Bacterial Spot",
-        "Tomato - Early Blight",
-        "Tomato - Late Blight",
-        "Tomato - Leaf Mold",
-        "Tomato - Mosaic Virus",
-        "Tomato - Healthy",
-        "Wheat - Leaf Rust",
-        "Wheat - Stripe Rust",
-        "Wheat - Healthy",
-    ]
-
-    TREATMENTS = {
-        "Scab":              "Apply Captan or Mancozeb fungicide. Remove fallen leaves.",
-        "Black Rot":         "Prune infected parts. Apply Bordeaux mixture or Myclobutanil.",
-        "Cedar Apple Rust":  "Apply Myclobutanil fungicide during early spring.",
-        "Powdery Mildew":    "Spray neem oil or potassium bicarbonate. Improve air circulation.",
-        "Cercospora":        "Apply Azoxystrobin fungicide. Rotate crops next season.",
-        "Common Rust":       "Apply Propiconazole. Plant rust-resistant varieties.",
-        "Northern Leaf Blight": "Use Mancozeb or Chlorothalonil. Avoid overhead irrigation.",
-        "Early Blight":      "Apply Chlorothalonil. Remove infected lower leaves.",
-        "Late Blight":       "Apply Metalaxyl + Mancozeb. Destroy infected plants immediately.",
-        "Leaf Blight":       "Apply Tricyclazole for rice. Improve drainage in field.",
-        "Brown Spot":        "Apply Propiconazole. Maintain proper nitrogen levels.",
-        "Bacterial Spot":    "Apply copper-based bactericide. Avoid working in wet fields.",
-        "Leaf Mold":         "Improve greenhouse ventilation. Apply Chlorothalonil.",
-        "Mosaic Virus":      "No chemical cure. Remove infected plants. Control aphids with insecticide.",
-        "Stripe Rust":       "Apply Tebuconazole fungicide. Plant resistant varieties.",
-        "Leaf Rust":         "Apply Propiconazole or Trifloxystrobin.",
-        "Healthy":           "✅ No disease detected. Continue regular monitoring.",
-    }
-
     def __init__(self):
         self.model = None
         self.img_size = (224, 224)
         self._load_model()
 
     def _load_model(self):
-        """Try to load a saved Keras/TF model."""
         try:
             import tensorflow as tf
-            base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            model_path = os.path.join(base_dir, "models", "disease_model.h5")
-
-            if os.path.exists(model_path):
-                self.model = tf.keras.models.load_model(model_path)
+            base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            path = os.path.join(base, "models", "disease_model.h5")
+            if os.path.exists(path):
+                self.model = tf.keras.models.load_model(path)
                 print("[DiseaseDetector] Deep learning model loaded.")
             else:
-                print("[DiseaseDetector] No saved model found. Using heuristic detection.")
+                print("[DiseaseDetector] No saved model — using heuristic detection.")
         except ImportError:
-            print("[DiseaseDetector] TensorFlow not installed. Using heuristic detection.")
+            print("[DiseaseDetector] TensorFlow not installed — using heuristic detection.")
         except Exception as e:
             print(f"[DiseaseDetector] Model load error: {e}")
 
-    def detect(self, uploaded_file):
-        """Detect plant disease from uploaded image."""
-        if self.model is not None:
-            return self._deep_learning_detect(uploaded_file)
-        else:
-            return self._heuristic_detect(uploaded_file)
+    def detect(self, uploaded_file) -> dict:
+        uploaded_file.seek(0)
+        img_bytes = uploaded_file.read()
 
-    def _deep_learning_detect(self, uploaded_file):
-        """Use trained CNN model for disease detection."""
+        if self.model is not None:
+            return self._deep_learning_detect(img_bytes)
+        return self._heuristic_detect(img_bytes)
+
+    def _deep_learning_detect(self, img_bytes: bytes) -> dict:
         try:
             import tensorflow as tf
             from PIL import Image
-            import io
-
-            # Read and preprocess image
-            img_bytes = uploaded_file.read()
-            img = Image.open(io.BytesIO(img_bytes)).convert("RGB")
-            img = img.resize(self.img_size)
-            img_array = np.array(img) / 255.0
-            img_array = np.expand_dims(img_array, axis=0)
-
-            # Predict
-            predictions = self.model.predict(img_array)
-            class_idx = np.argmax(predictions[0])
-            confidence = predictions[0][class_idx] * 100
-
-            if class_idx < len(self.DISEASE_LABELS):
-                label = self.DISEASE_LABELS[class_idx]
-            else:
-                label = "Unknown"
-
-            treatment = self._get_treatment(label)
-            return f"{label} ({confidence:.1f}% confidence)\n\n💊 Treatment: {treatment}"
-
+            img = Image.open(io.BytesIO(img_bytes)).convert("RGB").resize(self.img_size)
+            arr = np.expand_dims(np.array(img) / 255.0, axis=0)
+            probs = self.model.predict(arr)[0]
+            top3_idx = np.argsort(probs)[-3:][::-1]
+            top_label = DISEASE_LABELS[top3_idx[0]] if top3_idx[0] < len(DISEASE_LABELS) else "Unknown"
+            confidence = round(float(probs[top3_idx[0]]) * 100, 1)
+            return self._build_result(top_label, confidence, [
+                {"label": DISEASE_LABELS[i] if i < len(DISEASE_LABELS) else "Unknown",
+                 "confidence": round(float(probs[i]) * 100, 1)}
+                for i in top3_idx
+            ])
         except Exception as e:
-            return f"Deep learning detection failed: {e}"
+            return self._heuristic_detect(img_bytes)
 
-    def _heuristic_detect(self, uploaded_file):
-        """
-        Color-based heuristic leaf disease detection.
-        Analyzes pixel color distribution to estimate disease likelihood.
-        """
+    def _heuristic_detect(self, img_bytes: bytes) -> dict:
         try:
             from PIL import Image
-            import io
+            img = Image.open(io.BytesIO(img_bytes)).convert("RGB").resize((100, 100))
+            pixels = np.array(img, dtype=float)
+            r, g, b = pixels[:,:,0].mean(), pixels[:,:,1].mean(), pixels[:,:,2].mean()
+            total = r + g + b + 1e-6
+            g_ratio = g / total
+            r_ratio = r / total
+            brown = r > 120 and g > 80 and b < 70
 
-            img_bytes = uploaded_file.read()
-            img = Image.open(io.BytesIO(img_bytes)).convert("RGB")
-            img = img.resize((100, 100))  # Resize for speed
-            pixels = np.array(img)
-
-            r = pixels[:, :, 0].mean()
-            g = pixels[:, :, 1].mean()
-            b = pixels[:, :, 2].mean()
-
-            # Heuristic rules based on color dominance
-            if g > r and g > b and g > 80:
-                result = "Healthy Leaf"
-                confidence = 72
-            elif r > g and r > 100:
-                result = "Possible Leaf Rust / Red Spot"
-                confidence = 65
-            elif r > 150 and g > 100 and b < 80:
-                result = "Possible Early Blight (yellow-brown spots)"
-                confidence = 60
-            elif r < 80 and g < 80 and b < 80:
-                result = "Possible Leaf Blight (dark/necrotic tissue)"
-                confidence = 58
-            elif r > 180 and g > 150:
-                result = "Possible Powdery Mildew (pale/white coating)"
-                confidence = 55
+            if g_ratio > 0.40 and g > 85:
+                label, confidence = "Healthy leaf", round(50 + g_ratio * 50)
+            elif r_ratio > 0.42 and r > 130:
+                label, confidence = "Wheat - Leaf Rust", round(40 + r_ratio * 40)
+            elif brown and g < 120:
+                label, confidence = "Potato - Early Blight", round(35 + (r - b) / 4)
+            elif r < 70 and g < 70 and b < 70:
+                label, confidence = "Rice - Leaf Blight", 52
+            elif r > 170 and g > 150 and b > 130:
+                label, confidence = "Wheat - Stripe Rust", 48
             else:
-                result = "Uncertain — upload a clearer close-up of the leaf"
-                confidence = 30
+                label, confidence = "Uncertain — upload a clearer close-up of the leaf", 25
 
-            treatment = self._get_treatment(result)
-            note = "\n\n⚠️ Note: For accurate results, train with PlantVillage dataset."
-            return f"{result} (~{confidence}% confidence)\n\n💊 Treatment: {treatment}{note}"
-
+            confidence = min(88, max(25, int(confidence)))
+            return self._build_result(label, confidence, [{"label": label, "confidence": confidence}])
         except Exception as e:
-            return f"Heuristic detection error: {e}"
+            return {"error": str(e), "label": "Detection failed", "confidence": 0}
 
-    def _get_treatment(self, label):
-        """Match disease label to treatment advice."""
-        for keyword, treatment in self.TREATMENTS.items():
+    def _build_result(self, label: str, confidence: float, top3: list) -> dict:
+        treatment = self._get_treatment(label)
+        severity = treatment.get("severity", "unknown")
+        return {
+            "label": label,
+            "confidence": confidence,
+            "top3": top3,
+            "chemical_treatment": treatment.get("chemical", "Consult local agricultural extension officer"),
+            "organic_treatment": treatment.get("organic", "Consult local agricultural extension officer"),
+            "severity": severity,
+            "is_healthy": "healthy" in label.lower(),
+        }
+
+    def _get_treatment(self, label: str) -> dict:
+        for keyword, data in TREATMENTS.items():
             if keyword.lower() in label.lower():
-                return treatment
-        return "⚕️ Consult your local agricultural extension officer for treatment advice."
+                return data
+        return {"chemical": "Consult your local Krishi Vigyan Kendra (KVK)", "organic": "Remove affected parts and monitor", "severity": "unknown"}
